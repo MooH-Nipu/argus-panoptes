@@ -47,9 +47,11 @@ from panel_state import (
     validate_start_settings,
 )
 from panel_state import _LOGIN_ATTEMPTS as _LOGIN_ATTEMPTS
+from panel_state import ACHIEVEMENTS as ACHIEVEMENTS
 from panel_state import RUNNING_BOTS as RUNNING_BOTS
 from panel_state import SESSION_IDLE_TTL as SESSION_IDLE_TTL
 from panel_state import BotState as BotState
+from panel_state import achievement_progress as achievement_progress
 from rule_routes import register_rules
 
 app = Flask(__name__)
@@ -264,67 +266,6 @@ def _bot_loop(bot: BotState, cookie: str, settings: dict[str, Any]) -> None:
         with bot.lock:
             bot.running = False
             bot.next_cycle_at = 0.0
-
-
-# Milestone achievement (jumlah alarm verified). Display doang.
-ACHIEVEMENTS = (
-    (
-        0,
-        "Fresh Intern Energy",
-        "Still believes every alarm is a real attack. Adorable.",
-    ),
-    (
-        1_000,
-        "Alarm Janitor",
-        "A thousand alarms swept. Nobody said thanks. Nobody ever will.",
-    ),
-    (
-        5_000,
-        "Professional Noise Ignorer",
-        "Can tell a real 'critical' from an agent having a bad day.",
-    ),
-    (
-        10_000,
-        "False Positive Whisperer",
-        "Alarms go quiet when you walk by. They know.",
-    ),
-    (
-        20_000,
-        "SIEM Sweeper Supreme",
-        "The Undefined tab is empty more often than your fridge at month's end.",
-    ),
-    (
-        50_000,
-        "Ticket Queue Exorcist",
-        "You banish alarm queues like demons. Vendor rules fear you now.",
-    ),
-    (
-        100_000,
-        "Lord of the Undefined Tab",
-        "A hundred thousand verdicts. You're not an analyst anymore. You're SOC lore.",
-    ),
-)
-
-
-def achievement_progress(count: int) -> dict[str, Any]:
-    reached = [a for a in ACHIEVEMENTS if count >= a[0]]
-    upcoming = [a for a in ACHIEVEMENTS if count < a[0]]
-    floor, title, description = reached[-1]
-    nxt = upcoming[0] if upcoming else None
-    pct = 100 if nxt is None else int((count - floor) * 100 / (nxt[0] - floor))
-    return {
-        "count": count,
-        "title": title,
-        "description": description,
-        "unlocked": [name for need, name, _ in reached if need > 0],
-        "next_title": nxt[1] if nxt else "",
-        "next_at": nxt[0] if nxt else 0,
-        "percent": pct,
-        "ladder": [
-            {"at": need, "title": name, "description": desc, "unlocked": count >= need}
-            for need, name, desc in ACHIEVEMENTS
-        ],
-    }
 
 
 @app.route("/health")
