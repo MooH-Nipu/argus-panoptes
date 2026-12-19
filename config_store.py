@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -87,6 +88,7 @@ def shift_windows(now: datetime | None = None) -> list[tuple[str, str, str]]:
         )
     return windows
 
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "poll_interval_seconds": 300,
     "protect_high_severity": True,
@@ -146,8 +148,6 @@ def _write_yaml(path: str, data: Any) -> None:
         raise
 
 
-# ---------- Settings ----------
-
 def load_settings() -> dict[str, Any]:
     with _CONFIG_LOCK:
         data = _read_yaml(SETTINGS_PATH) or {}
@@ -181,26 +181,35 @@ def audit_verified_count() -> int:
     nggak reset kalau audit log hilang/rotate. Baris rusak di-skip.
     ponytail: scan full file tiap call — oke sampai ratusan ribu baris;
     kalau lambat, simpan counter terpisah."""
-    ids: set[str] = set()
+    count = _audit_file_count()
+    high = _read_high_water()
+    if count <= high:
+        return high
+    try:
+        _write_high_water(count)
+    except OSError:
+        logging.getLogger(__name__).warning("Could not persist achievement progress.")
+    return count
+
+
+def _audit_file_count() -> int:
     try:
         with open(AUDIT_PATH, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(rec, dict) and rec.get("verified") is True:
-                    ids.add(str(rec.get("alarm_id")))
+            ids = {_verified_alarm_id(line) for line in f}
     except FileNotFoundError:
-        pass
-    high = _read_high_water()
-    if len(ids) > high:
-        try:
-            _write_high_water(len(ids))
-        except OSError:
-            pass  # gagal simpan high-water jangan bikin /achievements 500
-        return len(ids)
-    return high
+        return 0
+    ids.discard(None)
+    return len(ids)
+
+
+def _verified_alarm_id(line: str) -> str | None:
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return None
+    if isinstance(rec, dict) and rec.get("verified") is True:
+        return str(rec.get("alarm_id"))
+    return None
 
 
 def _read_high_water() -> int:
@@ -223,20 +232,19 @@ def _write_high_water(count: int) -> None:
         raise
 
 
-# ---------- Rules (whitelist & protect) ----------
-
 def _clean_rule(rule: dict[str, Any], allowed_fields: list[str]) -> dict[str, Any]:
     """Ambil hanya field valid + reason, buang value kosong. Reason wajib ada."""
     cleaned: dict[str, Any] = {}
     for field in allowed_fields:
         val = rule.get(field)
-        if val is not None and str(val).strip() != "":
-            text = str(val).strip()
-            if field in NUMERIC_FIELDS:
-                if not text.isdigit():
-                    raise ValueError(f"{field} must be a whole number (0 or more).")
-                text = str(int(text))  # "007" -> "7"
-            cleaned[field] = text
+        if val is None or str(val).strip() == "":
+            continue
+        text = str(val).strip()
+        if field in NUMERIC_FIELDS:
+            if not text.isdigit():
+                raise ValueError(f"{field} must be a whole number (0 or more).")
+            text = str(int(text))  # "007" -> "7"
+        cleaned[field] = text
     if not cleaned:
         raise ValueError("Rule needs at least one filled matching field.")
     low, high = cleaned.get("alarm_count_gte"), cleaned.get("alarm_count_lte")
@@ -259,7 +267,9 @@ def clean_whitelist_rule(rule: dict[str, Any]) -> dict[str, Any]:
 
 
 def whitelist_rule_version(rule: dict[str, Any]) -> str:
-    canonical = json.dumps(rule, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    canonical = json.dumps(
+        rule, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -299,8 +309,13 @@ def update_whitelist_rule(
         rules = load_whitelist()
         if not 0 <= index < len(rules):
             raise IndexError("Whitelist rule index out of range.")
-        if not expected_version or whitelist_rule_version(rules[index]) != expected_version:
-            raise RuleConflictError("Rule changed. Refresh the page before editing again.")
+        if (
+            not expected_version
+            or whitelist_rule_version(rules[index]) != expected_version
+        ):
+            raise RuleConflictError(
+                "Rule changed. Refresh the page before editing again."
+            )
         rules[index] = clean_whitelist_rule(rule)
         save_whitelist(rules)
 

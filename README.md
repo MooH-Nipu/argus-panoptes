@@ -66,8 +66,8 @@ Internal deployment is supported on a trusted, isolated LAN. HTTP is intentional
 ```bash
 python -m unittest discover -v
 ruff check . --select F,E9,BLE,RUF100
-bandit -q -r app.py config_store.py argus_core.py
-python -m compileall -q app.py config_store.py argus_core.py
+bandit -q *.py
+python -m compileall -q .
 pip-audit -r requirements.txt
 docker compose config
 ```

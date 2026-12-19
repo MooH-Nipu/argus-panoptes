@@ -20,8 +20,8 @@ jobs:
       - run: pip install -r requirements.txt ruff pip-audit bandit
       - run: python -m unittest discover -v
       - run: ruff check . --select F,E9,BLE,RUF100
-      - run: bandit -q -r app.py config_store.py argus_core.py
-      - run: python -m compileall -q app.py config_store.py argus_core.py
+      - run: bandit -q *.py
+      - run: python -m compileall -q .
       - run: pip-audit -r requirements.txt
       - run: docker compose config
       - run: docker compose build

@@ -23,8 +23,10 @@ FETCH_ACTION = "fetchAlarms"
 TAKE_ACTION = "takeAlarm"
 CLOSE_ACTION = "setStatusAndMessageNew"
 
-_REF_RE = re.compile(r'createServerReference\)?\(\s*"([0-9a-f]{40,64})"\s*,[^"]*?"(\w+)"\)')
-_SCRIPT_RE = re.compile(r'static/chunks/[A-Za-z0-9_\-./]+?\.js')
+_REF_RE = re.compile(
+    r'createServerReference\)?\(\s*"([0-9a-f]{40,64})"\s*,[^"]*?"(\w+)"\)'
+)
+_SCRIPT_RE = re.compile(r"static/chunks/[A-Za-z0-9_\-./]+?\.js")
 
 
 def _chunk_urls(html: str, seen: set[str]) -> list[str]:
@@ -79,15 +81,21 @@ def discover(
     with core._new_client() as client:
         names.update(_crawl(client, origin, cookie, core.ALARM_PATH))
         if group_id:
-            names.update(_crawl(client, origin, cookie, f"{core.ALARM_PATH}/{group_id}"))
+            names.update(
+                _crawl(client, origin, cookie, f"{core.ALARM_PATH}/{group_id}")
+            )
     if log:
-        log(f"Hash discovery: {len(names)} action found "
+        log(
+            f"Hash discovery: {len(names)} action found "
             f"(fetch={FETCH_ACTION in names}, "
-            f"take={TAKE_ACTION in names}, close={CLOSE_ACTION in names}).")
+            f"take={TAKE_ACTION in names}, close={CLOSE_ACTION in names})."
+        )
     return names
 
 
-def apply(names: dict[str, str], log: Optional[Callable[[str], None]] = None) -> list[str]:
+def apply(
+    names: dict[str, str], log: Optional[Callable[[str], None]] = None
+) -> list[str]:
     """Tulis hash yang ketemu ke konstanta argus_core. Balikin nama yang berubah."""
     changed: list[str] = []
     if (h := names.get(FETCH_ACTION)) and h != core.ACTION_FETCH:
@@ -100,7 +108,10 @@ def apply(names: dict[str, str], log: Optional[Callable[[str], None]] = None) ->
         core.ACTION_TAKE = [h]
         changed.append(TAKE_ACTION)
     if log:
-        log("Hash updated: " + (", ".join(changed) if changed else "none (still current)."))
+        log(
+            "Hash updated: "
+            + (", ".join(changed) if changed else "none (still current).")
+        )
     return changed
 
 

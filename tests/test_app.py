@@ -217,7 +217,7 @@ class StartSettingsValidationTests(unittest.TestCase):
         day = "2026-10-30"
         per_cycle = [[(s1, day, day)], [(s2, day, day)], [(s3, day, day)]]
 
-        def fake_cycle(bot_, cookie, shift, page_size, protect, budget, **kw):
+        def fake_cycle(bot_, cookie, shift, settings, *, max_close, **kw):
             calls.append(shift)
             if len(calls) >= len(per_cycle):
                 bot_.stop_event.set()
@@ -243,7 +243,7 @@ class StartSettingsValidationTests(unittest.TestCase):
         s1 = app.cfg.SHIFT_OPTIONS[0]
         day = "2026-10-30"
 
-        def fake_cycle(bot_, cookie, shift, page_size, protect, budget, **kw):
+        def fake_cycle(bot_, cookie, shift, settings, *, max_close, **kw):
             calls.append(shift)
             if len(calls) == 1:
                 raise app.core.ArgusTransientError("HTTP 409: 'Server Action unavailable.'")
@@ -263,7 +263,8 @@ class StartSettingsValidationTests(unittest.TestCase):
         bot = app.BotState()
         calls = []
 
-        def fake_cycle(bot_, cookie, shift, page_size, protect, budget, **kw):
+        def fake_cycle(bot_, cookie, shift, settings, *, max_close, **kw):
+            budget = max_close
             calls.append((shift, budget, kw["date_from"], kw["date_to"]))
             return 30
 
@@ -284,9 +285,9 @@ class StartSettingsValidationTests(unittest.TestCase):
         bot = app.BotState()
         calls = []
 
-        def fake_cycle(bot_, cookie, shift, page_size, protect, budget, **kw):
+        def fake_cycle(bot_, cookie, shift, settings, *, max_close, **kw):
             calls.append(shift)
-            return budget  # window pertama makan seluruh budget
+            return max_close  # window pertama makan seluruh budget
 
         windows = [("old", "2026-10-29", "2026-10-30"), ("new", "2026-10-30", "2026-10-30")]
         settings = {**app.cfg.DEFAULT_SETTINGS, "max_close_per_cycle": 100}
@@ -382,16 +383,7 @@ class CycleDispositionTests(unittest.TestCase):
         ) as close, patch.object(
             app.core, "verify_disposition", return_value=({"A"}, set())
         ) as verify, patch.object(app.core, "suppress_alarms") as suppress:
-            app._run_one_cycle(
-                bot,
-                "cookie",
-                app.cfg.SHIFT_OPTIONS[0],
-                100,
-                False,
-                10,
-                dry_run=False,
-                enable_suppress_fallback=True,
-            )
+            app._run_one_cycle(bot, "cookie", app.cfg.SHIFT_OPTIONS[0], {**app.cfg.DEFAULT_SETTINGS, 'page_size': 100, 'protect_high_severity': False, 'max_close_per_cycle': 10, 'dry_run': False, 'enable_suppress_fallback': True})
 
         self.assertEqual(close.call_args.kwargs["disposition"], "Exclusion")
         self.assertEqual(verify.call_args.kwargs["disposition"], "Exclusion")
@@ -411,9 +403,7 @@ class CycleDispositionTests(unittest.TestCase):
             app.core, "verify_disposition", side_effect=verify_effect
         ), patch.object(app.cfg, "append_audit") as audit:
             try:
-                app._run_one_cycle(
-                    bot, "cookie", app.cfg.SHIFT_OPTIONS[0], 100, False, 10, dry_run=False
-                )
+                app._run_one_cycle(bot, "cookie", app.cfg.SHIFT_OPTIONS[0], {**app.cfg.DEFAULT_SETTINGS, 'page_size': 100, 'protect_high_severity': False, 'max_close_per_cycle': 10, 'dry_run': False})
             except app.core.ArgusError:
                 pass
         return audit
@@ -449,7 +439,7 @@ class CycleDispositionTests(unittest.TestCase):
         ), patch.object(app.core, "fetch_all_open_alarms", return_value=[alarm]), patch.object(
             app.cfg, "append_audit"
         ) as audit:
-            app._run_one_cycle(bot, "cookie", app.cfg.SHIFT_OPTIONS[0], 100, False, 10)
+            app._run_one_cycle(bot, "cookie", app.cfg.SHIFT_OPTIONS[0], {**app.cfg.DEFAULT_SETTINGS, 'page_size': 100, 'protect_high_severity': False, 'max_close_per_cycle': 10})
 
         audit.assert_not_called()
 
