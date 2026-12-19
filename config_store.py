@@ -119,6 +119,7 @@ PROTECT_FIELDS = [
     "severity_equals",
     "alarm_name_equals",
     "alarm_name_contains",
+    "client_equals",
 ]
 WHITELIST_DISPOSITIONS = ("False Positive", "Exclusion")
 

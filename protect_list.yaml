@@ -9,6 +9,7 @@
 #   severity_equals      : exact match severity (contoh: critical, high, medium, low)
 #   alarm_name_equals    : exact match nama alarm (case-insensitive)
 #   alarm_name_contains  : substring match nama alarm (case-insensitive)
+#   client_equals        : exact match client (case-insensitive)
 # Tiap rule WAJIB punya `reason` (buat audit log kenapa di-protect).
 
 protect:
