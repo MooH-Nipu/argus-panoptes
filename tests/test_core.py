@@ -292,14 +292,14 @@ class ServerActionRetryTests(unittest.TestCase):
                 )
                 with self.assertRaises(core.ArgusTransientError):
                     core._call_server_action(
-                        client, "https://upstream.test", "c", "a", [], "/x-alarm"
+                        client, "https://upstream.test", "c", core.ActionRequest("a", [])
                     )
 
     def test_auth_error_is_never_retried(self) -> None:
         client = Client([Response(403), Response(200)])
 
         with self.assertRaises(core.ArgusAuthError):
-            core._call_server_action(client, "https://upstream.test", "c", "a", [], "/x-alarm")
+            core._call_server_action(client, "https://upstream.test", "c", core.ActionRequest("a", []))
 
         self.assertEqual(client.calls, 1)
 
@@ -311,10 +311,7 @@ class ServerActionRetryTests(unittest.TestCase):
                 client,
                 "https://upstream.test",
                 "c",
-                "a",
-                [],
-                "/x-alarm",
-                retry_transient=False,
+                core.ActionRequest("a", [], retry_transient=False),
             )
 
         self.assertEqual(client.calls, 1)
@@ -350,7 +347,7 @@ class ClaimFallbackTests(unittest.TestCase):
             stopped = True
 
         with patch.object(core, "_take_alarm", side_effect=take), patch.object(
-            core, "_call_server_action", side_effect=lambda *args, **kwargs: mutations.append(args[4])
+            core, "_call_server_action", side_effect=lambda *args, **kwargs: mutations.append(args[3].payload)
         ):
             submitted = core.close_alarms(
                 "https://upstream.test",
@@ -376,7 +373,7 @@ class ClaimFallbackTests(unittest.TestCase):
             return True
 
         with patch.object(core, "_take_alarm"), patch.object(
-            core, "_call_server_action", side_effect=lambda *args, **kwargs: mutations.append(args[4])
+            core, "_call_server_action", side_effect=lambda *args, **kwargs: mutations.append(args[3].payload)
         ):
             submitted = core.close_alarms(
                 "https://upstream.test",
@@ -408,7 +405,7 @@ class ClaimFallbackTests(unittest.TestCase):
 
         with patch.object(core, "_take_alarm", side_effect=take), patch.object(
             core, "_call_server_action", side_effect=lambda *args, **kwargs: events.append(
-                ("mutate", args[4][0][0])
+                ("mutate", args[3].payload[0][0])
             )
         ), patch.object(core.secrets, "randbelow", side_effect=[1, 2, 3]):
             submitted = core.close_alarms(
@@ -434,7 +431,7 @@ class ClaimFallbackTests(unittest.TestCase):
         original_call = core._call_server_action
         try:
             core._take_alarm = lambda *args: None
-            core._call_server_action = lambda *args, **kwargs: payloads.append(args[4])
+            core._call_server_action = lambda *args, **kwargs: payloads.append(args[3].payload)
             submitted = core.close_alarms(
                 "https://upstream.test",
                 "c",
@@ -457,7 +454,7 @@ class ClaimFallbackTests(unittest.TestCase):
         payloads: list[object] = []
         original_call = core._call_server_action
         try:
-            core._call_server_action = lambda *args, **kwargs: payloads.append(args[4])
+            core._call_server_action = lambda *args, **kwargs: payloads.append(args[3].payload)
             submitted = core.close_alarms(
                 "https://upstream.test",
                 "c",
@@ -485,7 +482,7 @@ class ClaimFallbackTests(unittest.TestCase):
         payloads: list[object] = []
         original_call = core._call_server_action
         try:
-            core._call_server_action = lambda *args, **kwargs: payloads.append(args[4])
+            core._call_server_action = lambda *args, **kwargs: payloads.append(args[3].payload)
             submitted = core.suppress_alarms(
                 "https://upstream.test",
                 "c",
@@ -524,7 +521,7 @@ class ClaimFallbackTests(unittest.TestCase):
         original_call = core._call_server_action
         try:
             core._take_alarm = lambda *args: None
-            core._call_server_action = lambda *args, **kwargs: calls.append(args[4])
+            core._call_server_action = lambda *args, **kwargs: calls.append(args[3].payload)
             submitted = core.close_alarms(
                 "https://upstream.test",
                 "c",
@@ -545,7 +542,7 @@ class ClaimFallbackTests(unittest.TestCase):
         original_call = core._call_server_action
         try:
             core._take_alarm = lambda *args: None
-            core._call_server_action = lambda *args, **kwargs: calls.append(args[4])
+            core._call_server_action = lambda *args, **kwargs: calls.append(args[3].payload)
             submitted = core.suppress_alarms(
                 "https://upstream.test",
                 "c",

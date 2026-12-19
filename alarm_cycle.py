@@ -30,7 +30,7 @@ class AlarmCycle:
     """Konteks ownership dan audit terikat satu fetch window dan kebijakan worker."""
 
     bot: BotState
-    cookie: str
+    cookie: str = field(repr=False)
     shift: str
     settings: dict[str, Any]
     date_from: str = ""
