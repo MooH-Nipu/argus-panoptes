@@ -25,14 +25,23 @@ Certificate verification is disabled in source because supported alarm platforms
 
 ## Docker / LAN review
 
+Copy the environment template:
+
 ```bash
 cp .env.example .env
-# Set BIND_IP to this server's LAN IP.
-# Set HOST_UID/HOST_GID from: id -u; id -g
+```
+
+Set these container options before startup:
+
+- `BIND_IP`: this server's trusted LAN address.
+- `HOST_UID`: output of `id -u`.
+- `HOST_GID`: output of `id -g`.
+
+```bash
 docker compose up -d --build
 ```
 
-From another PC on the same trusted LAN, open `http://<BIND_IP>:<PORT>`.
+From another PC on the same trusted LAN, open `http://<BIND_IP>:<PORT>`. The Compose service starts in the background after the build.
 
 Default Compose binding is `127.0.0.1`; LAN access requires an explicit `BIND_IP`. Avoid `0.0.0.0` unless exposing every interface is intentional.
 
@@ -69,16 +78,49 @@ Random action delays, whitelist/protect rules, ownership verification, audit and
 
 ## Distribution status
 
-Internal deployment is supported on a trusted, isolated LAN. HTTP is intentionally supported for the local control panel; the alarm platform remains HTTPS-only. Do not expose it to guest Wi-Fi, the internet, or untrusted networks.
+Trusted, isolated LANs only.
+
+The local control panel supports HTTP. That exception does not cover the alarm platform: its connections must use HTTPS.
+
+Keep the panel off guest Wi-Fi, the internet, and every other untrusted network.
 
 ## Tests and checks
 
+Run checks from the repository root, with the virtual environment active.
+
+Start with the unit suite:
+
 ```bash
 python -m unittest discover -v
+```
+
+Check Python errors and lint violations:
+
+```bash
 ruff check . --select F,E9,BLE,RUF100
+```
+
+Scan application modules for security issues:
+
+```bash
 bandit -q *.py
+```
+
+Compile Python files to catch syntax errors outside the test imports:
+
+```bash
 python -m compileall -q .
+```
+
+Audit the pinned dependencies:
+
+```bash
 pip-audit -r requirements.txt
+```
+
+Validate Compose configuration before building or starting containers:
+
+```bash
 docker compose config
 ```
 
