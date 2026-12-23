@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from flask import redirect, request, session, url_for
 
 import config_store as cfg
+from alarm_rules import _norm
 
 MAX_LOG_LINES = 500
 MIN_POLL_INTERVAL = 30
@@ -43,6 +44,8 @@ class BotState:
         # Epoch (detik) kapan siklus berikutnya mulai. 0 = lagi nggak cooldown
         # (bot lagi kerja / belum jalan). Dipakai UI buat hitung mundur.
         self.next_cycle_at: float = 0.0
+        self.fast_poll_clients: tuple[str, ...] = ()
+        self.fast_poll_active = False
         self.stats = {"closed": 0, "skipped": 0, "left": 0, "cycles": 0}
 
     def log(self, msg: str) -> None:
@@ -68,6 +71,10 @@ class BotState:
                 "username": self.username,
                 "base_url": self.base_url,
                 "cooldown": cooldown,
+                "fast_poll_clients": list(self.fast_poll_clients)
+                if self.running
+                else [],
+                "fast_poll_active": self.fast_poll_active,
             }
 
 
@@ -164,6 +171,23 @@ def validate_base_url(value: str) -> str:
     return f"https://{display_host}" + (f":{port}" if port != 443 else "")
 
 
+def _clean_fast_poll_clients(value: Any) -> list[str]:
+    if not isinstance(value, str) or len(value) > 8000:
+        raise ValueError("Fast-poll clients must be text, at most 8000 characters.")
+    if any(not char.isprintable() and char not in "\r\n" for char in value):
+        raise ValueError("Fast-poll client names must not contain control characters.")
+    clients = {}
+    for line in value.splitlines():
+        name = line.strip()
+        if len(name) > 120:
+            raise ValueError("Fast-poll client names must be at most 120 characters.")
+        if name:
+            clients.setdefault(_norm(name), name)
+    if len(clients) > 50:
+        raise ValueError("Fast-poll clients must contain at most 50 unique names.")
+    return list(clients.values())
+
+
 def validate_start_settings(form: Any, defaults: dict[str, Any]) -> dict[str, Any]:
     interval = _to_int(form.get("poll_interval_seconds"), -1)
     if not MIN_POLL_INTERVAL <= interval <= MAX_POLL_INTERVAL:
@@ -186,6 +210,9 @@ def validate_start_settings(form: Any, defaults: dict[str, Any]) -> dict[str, An
     return {
         **defaults,
         "poll_interval_seconds": interval,
+        "fast_poll_clients": _clean_fast_poll_clients(
+            form.get("fast_poll_clients", "")
+        ),
         "max_close_per_cycle": max_close,
         "action_delay_min_seconds": delay_min,
         "action_delay_max_seconds": delay_max,

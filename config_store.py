@@ -89,8 +89,11 @@ def shift_windows(now: datetime | None = None) -> list[tuple[str, str, str]]:
     return windows
 
 
+FAST_POLL_INTERVAL = 5
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "poll_interval_seconds": 300,
+    "fast_poll_clients": [],
     "protect_high_severity": True,
     "page_size": 100,
     # Maks alarm yang di-close dalam SATU sapu (lintas semua grup reason).

@@ -57,6 +57,16 @@ docker compose cp app:/tmp/argus-config.tgz ./argus-config.tgz
 - Suppress fallback is disabled by default and verifies again before use.
 - Docker binds only to configured `BIND_IP`. Keep that address on trusted LAN; never use public or guest-facing interface.
 
+## Fast-poll clients
+
+In Mission control, enter one exact client name per line under **Fast-poll client names** before Start. Matching ignores case and normalizes whitespace/dashes like existing client rules. Blank keeps the normal sweep schedule for every client.
+
+Selected clients get extra checks about every 5 seconds while the worker is free. Other clients keep the configured sweep interval. Scans and mutations run serially: an in-progress scan or action can delay the next check. This is polling, not push realtime; every check still fetches all pages before filtering clients locally.
+
+Selected clients also get take/verdict priority within each shift window. Current alarm finishes verification/audit first; the worker then re-fetches alarms and handles eligible selected clients before the remaining normal backlog. Active shift still runs before the previous-shift grace window. New alerts for other clients wait for their next normal sweep. A continuous selected-client backlog can consume the shared cap and defer normal clients.
+
+Random action delays, whitelist/protect rules, ownership verification, audit and the close cap remain in effect. The cap applies to each sweep, including each fast pass, and is not reset by between-alarm rechecks. Each recheck still fetches every page. Dry-run predicts priority order without taking or verdicting alerts. Changes apply on the next Start.
+
 ## Distribution status
 
 Internal deployment is supported on a trusted, isolated LAN. HTTP is intentionally supported for the local control panel; the alarm platform remains HTTPS-only. Do not expose it to guest Wi-Fi, the internet, or untrusted networks.

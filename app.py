@@ -1,17 +1,4 @@
-"""Flask control panel Argus Panoptes.
-
-Model pemakaian (PROJECT_SPEC §5): lokal per-PC, on-demand. Analyst buka
-http://localhost:5000 -> login (username+password akun platform) -> pilih shift
-& interval -> Start -> bot jalan di background thread, sapu tiap interval,
-live log muncul di dashboard -> Stop kapan aja.
-
-Whitelist & protect list di-CRUD lewat halaman Rules. Setting (interval,
-shift, toggle protect-severity) diatur dari dashboard.
-
-CATATAN KEAMANAN: app ini didesain buat localhost. Password platform cuma
-dipegang di memory selama bot jalan (buat login sekali di awal), nggak
-disimpan ke disk. Jangan expose ke network tanpa HTTPS + auth tambahan.
-"""
+"""Panel alarm lokal: sesi platform di memori; jangan expose tanpa HTTPS/auth."""
 
 from __future__ import annotations
 
@@ -169,10 +156,12 @@ def logout():
     return redirect(url_for("login"))
 
 
-def _run_window(bot, cookie, window, settings, *, budget=None):
+def _run_window(bot, cookie, window, settings, *, budget=None, fast_clients=None):
     shift, date_from, date_to = window
     bot.log(f"Cycle start. Shift {shift}, dates {date_from} to {date_to}.")
     options = dict(max_close=budget, date_from=date_from, date_to=date_to, last_days="")
+    if fast_clients is not None:
+        options["fast_clients"] = fast_clients
     try:
         return _run_one_cycle(bot, cookie, shift, settings, **options)
     except core.ArgusTransientError as exc:
@@ -183,30 +172,60 @@ def _run_window(bot, cookie, window, settings, *, budget=None):
         action_hash.refresh(bot.base_url, cookie, log=bot.log)
         try:
             return _run_one_cycle(bot, cookie, shift, settings, **options)
+        except core.ArgusAuthError:
+            raise
         except core.ArgusError as retry_exc:
             bot.log(f"Cycle ERROR after hash refresh: {retry_exc}")
             return 0
 
 
-def _sweep_windows(bot, cookie, settings):
+def _sweep_windows(bot, cookie, settings, *, fast_clients=None):
     # Shift aktif memakai budget dulu; grace hanya mengambil sisanya.
     budget = int(settings["max_close_per_cycle"])
     for window in reversed(cfg.shift_windows()):
         if budget <= 0 or bot.stop_event.is_set():
             break
-        budget -= _run_window(bot, cookie, window, settings, budget=budget)
+        budget -= _run_window(
+            bot, cookie, window, settings, budget=budget, fast_clients=fast_clients
+        )
 
 
-def _wait_next_cycle(bot, cycle_start, interval):
+def _poll_fast_clients(bot, cookie, settings, remaining):
+    # ponytail: satu worker, scan/aksi aktif menunda poll; push perlu dukungan platform.
+    deadline = time.monotonic() + remaining
+    while not bot.stop_event.is_set():
+        left = deadline - time.monotonic()
+        if left <= 0 or bot.stop_event.wait(min(cfg.FAST_POLL_INTERVAL, left)):
+            break
+        if time.monotonic() >= deadline:
+            break
+        with bot.lock:
+            bot.fast_poll_active = True
+        try:
+            bot.log("Fast poll: checking selected clients; action delays unchanged.")
+            _sweep_windows(
+                bot, cookie, settings, fast_clients=settings["fast_poll_clients"]
+            )
+        finally:
+            with bot.lock:
+                bot.fast_poll_active = False
+
+
+def _wait_next_cycle(bot, cycle_start, interval, *, cookie=None, settings=None):
     elapsed = time.time() - cycle_start
     remaining = max(0, interval - int(elapsed))
     if remaining:
         bot.log(f"Cycle done. Next cycle in {remaining}s.")
         with bot.lock:
             bot.next_cycle_at = time.time() + remaining
-    bot.stop_event.wait(remaining)
-    with bot.lock:
-        bot.next_cycle_at = 0.0
+    try:
+        if settings and settings.get("fast_poll_clients"):
+            _poll_fast_clients(bot, cookie, settings, remaining)
+        else:
+            bot.stop_event.wait(remaining)
+    finally:
+        with bot.lock:
+            bot.next_cycle_at = 0.0
 
 
 def _bot_loop(bot: BotState, cookie: str, settings: dict[str, Any]) -> None:
@@ -214,6 +233,8 @@ def _bot_loop(bot: BotState, cookie: str, settings: dict[str, Any]) -> None:
     Window shift dihitung dari jam platform tiap awal siklus (cfg.shift_windows)."""
 
     interval = int(settings["poll_interval_seconds"])
+    with bot.lock:
+        bot.fast_poll_clients = tuple(settings.get("fast_poll_clients", []))
     protect_high = bool(settings["protect_high_severity"])
     max_close = int(settings["max_close_per_cycle"])
     action_delay = (
@@ -227,6 +248,11 @@ def _bot_loop(bot: BotState, cookie: str, settings: dict[str, Any]) -> None:
         f"protect_high_severity={'ON' if protect_high else 'OFF'}, "
         f"close {limit_txt}, random action delay={action_delay[0]}-{action_delay[1]}s."
     )
+    if bot.fast_poll_clients:
+        bot.log(
+            f"Fast poll: {len(bot.fast_poll_clients)} selected clients, "
+            f"{cfg.FAST_POLL_INTERVAL}s between idle checks; in-flight actions can delay checks."
+        )
 
     # Ambil hash server action yang berlaku sekarang, biar redeploy nggak bikin bot
     # berhenti dengan 400. Dua tahap: fetch dulu (ada di /x-alarm), lalu detail
@@ -254,7 +280,9 @@ def _bot_loop(bot: BotState, cookie: str, settings: dict[str, Any]) -> None:
                     "%Y-%m-%d %H:%M:%S"
                 )
 
-            _wait_next_cycle(bot, cycle_start, interval)
+            _wait_next_cycle(
+                bot, cycle_start, interval, cookie=cookie, settings=settings
+            )
     except core.ArgusAuthError as exc:
         bot.log(f"AUTH ERROR: {exc} Please log in again.")
     except core.ArgusError as exc:
@@ -266,6 +294,7 @@ def _bot_loop(bot: BotState, cookie: str, settings: dict[str, Any]) -> None:
         with bot.lock:
             bot.running = False
             bot.next_cycle_at = 0.0
+            bot.fast_poll_active = False
 
 
 @app.route("/health")

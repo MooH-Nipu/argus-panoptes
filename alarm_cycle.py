@@ -48,11 +48,8 @@ class AlarmCycle:
             last_days=self.last_days,
         )
 
-    def run(self, max_close: int) -> int:
-        whitelist = cfg.load_whitelist()
-        protect = cfg.load_protect()
-        self.my_email = core._norm(self.bot.username)
-        alarms = core.fetch_all_open_alarms(
+    def _fetch_alarms(self):
+        return core.fetch_all_open_alarms(
             self.bot.base_url,
             self.cookie,
             self.shift,
@@ -60,14 +57,28 @@ class AlarmCycle:
             log=self.bot.log,
             **self._fetch_options(),
         )
+
+    def run(self, max_close: int, *, fast_clients=None) -> int:
+        self.my_email = core._norm(self.bot.username)
+        alarms = self._fetch_alarms()
+        if fast_clients is not None:
+            selected = {core._norm(name) for name in fast_clients}
+            alarms = [
+                alarm for alarm in alarms if core._norm(alarm.get("client")) in selected
+            ]
+            if not alarms:
+                self.bot.log("Fast poll: no Undefined alarms for selected clients.")
+                return 0
         if not alarms:
             self.bot.log(
                 "No Undefined alarms in this shift. (If the platform's Undefined tab is not "
                 "empty, the shift string in config_store.SHIFTS probably doesn't match.)"
             )
             return 0
+        if self.settings.get("fast_poll_clients"):
+            return self._run_priority(alarms, max_close, fast_clients)
         groups, skipped, left, other = self._group_candidates(
-            alarms, whitelist, protect
+            alarms, cfg.load_whitelist(), cfg.load_protect()
         )
         groups, total, deferred = _limit_candidates(groups, max_close)
         self.bot.log(
@@ -96,6 +107,107 @@ class AlarmCycle:
             with self.bot.lock:
                 self.bot.stats["closed"] += len(verified)
         return total
+
+    def _priority_recheck(self):
+        delay = (
+            int(self.settings["action_delay_min_seconds"]),
+            int(self.settings["action_delay_max_seconds"]),
+        )
+        if (
+            core._wait_random_delay(
+                delay, self.bot.stop_event.wait, self.bot.log, "before next alarm"
+            )
+            or self.bot.stop_event.is_set()
+        ):
+            return None
+        self.bot.log("Priority recheck: selected clients before next alarm.")
+        try:
+            return self._fetch_alarms()
+        except core.ArgusTransientError as exc:
+            self.bot.log(f"Priority recheck deferred (platform busy): {exc}")
+            return None
+        except core.ArgusStaleAction as exc:
+            # Jangan ulang sweep dengan budget baru sesudah sebagian mutasi terkirim.
+            raise core.ArgusError(
+                "Action changed after progress; restart the run."
+            ) from exc
+
+    def _run_priority(self, alarms, max_close, fast_clients):
+        selected = {
+            core._norm(name)
+            for name in (
+                fast_clients
+                if fast_clients is not None
+                else self.settings["fast_poll_clients"]
+            )
+        }
+        pending = {str(alarm["_id"]): alarm for alarm in alarms if alarm.get("_id")}
+        attempted, ignored = set(), set()
+        dry_run = self.settings.get("dry_run", True)
+        while pending and not self.bot.stop_event.is_set():
+            if max_close > 0 and len(attempted) >= max_close:
+                break
+            ordered = sorted(
+                pending.values(),
+                key=lambda alarm: core._norm(alarm.get("client")) not in selected,
+            )
+            groups, _, _, _ = self._group_candidates(
+                ordered, cfg.load_whitelist(), cfg.load_protect()
+            )
+            eligible = {aid for ids in groups.values() for aid in ids}
+            ignored.update(pending.keys() - eligible)
+            pending = {aid: alarm for aid, alarm in pending.items() if aid in eligible}
+            if not groups:
+                break
+            (disposition, reason), ids = next(iter(groups.items()))
+            aid = ids[0]
+            pending.pop(aid)
+            if dry_run:
+                self.bot.log(
+                    f'DRY RUN — 1 {disposition} candidate, reason: "{reason}" IDs={[aid]}'
+                )
+            else:
+                try:
+                    verified = self._mutate_group(
+                        disposition, reason, [aid], delay_before_first=False
+                    )
+                except core.ArgusStaleAction as exc:
+                    raise core.ArgusError(
+                        "Action changed during mutation; restart the run."
+                    ) from exc
+                with self.bot.lock:
+                    self.bot.stats["closed"] += len(verified)
+            attempted.add(aid)
+            if (
+                not pending
+                or self.bot.stop_event.is_set()
+                or (max_close > 0 and len(attempted) >= max_close)
+            ):
+                break
+            if dry_run:
+                continue
+            # Selesaikan verify/audit dan jeda dulu; scan terbaru tepat sebelum take.
+            fresh = self._priority_recheck()
+            if fresh is None:
+                break
+            known = set(pending)
+            self.skip_take_ids.difference_update(
+                str(alarm.get("_id")) for alarm in fresh
+            )
+            pending = {
+                str(alarm["_id"]): alarm
+                for alarm in fresh
+                if alarm.get("_id")
+                and (
+                    fast_clients is None or core._norm(alarm.get("client")) in selected
+                )
+                and str(alarm["_id"]) not in attempted | ignored
+                and (
+                    str(alarm["_id"]) in known
+                    or core._norm(alarm.get("client")) in selected
+                )
+            }
+        return len(attempted)
 
     def _group_candidates(self, alarms, whitelist, protect):
         groups: dict[tuple[str, str], list[str]] = {}
@@ -277,8 +389,9 @@ def _run_one_cycle(
     date_from="",
     date_to="",
     last_days="1",
+    fast_clients=None,
 ) -> int:
     budget = int(settings["max_close_per_cycle"]) if max_close is None else max_close
     return AlarmCycle(bot, cookie, shift, settings, date_from, date_to, last_days).run(
-        budget
+        budget, fast_clients=fast_clients
     )
