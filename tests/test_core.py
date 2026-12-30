@@ -392,7 +392,7 @@ class ClaimFallbackTests(unittest.TestCase):
     def test_close_uses_same_random_range_after_take_and_between_alarms(self) -> None:
         events: list[object] = []
 
-        def take(client, base, cookie, aid):
+        def take(client, base, cookie, aid, _referer_path):
             events.append(("take", aid))
 
         def confirm(aid):
@@ -502,7 +502,7 @@ class ClaimFallbackTests(unittest.TestCase):
         original_take = core._take_alarm
         original_call = core._call_server_action
         try:
-            core._take_alarm = lambda client, base, cookie, aid: claimed.add(aid)
+            core._take_alarm = lambda client, base, cookie, aid, path: claimed.add(aid)
             core._call_server_action = lambda *args, **kwargs: {"ok": True}
             submitted = core.close_alarms(
                 "https://upstream.test", "c", ["A"], "reason",

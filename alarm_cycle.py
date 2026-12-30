@@ -37,6 +37,7 @@ class AlarmCycle:
     date_to: str = ""
     last_days: str = "1"
     names: dict[str, str] = field(default_factory=dict, init=False)
+    group_ids: dict[str, str | int | None] = field(default_factory=dict, init=False)
     skip_take_ids: set[str] = field(default_factory=set, init=False)
     my_email: str = field(default="", init=False)
 
@@ -244,6 +245,7 @@ class AlarmCycle:
             )
             groups.setdefault((disposition, reason), []).append(aid)
             self.names[aid] = str(name)
+            self.group_ids[aid] = alarm.get("group_id")
         with self.bot.lock:
             self.bot.stats["skipped"] += skipped
             self.bot.stats["left"] += left
@@ -270,6 +272,7 @@ class AlarmCycle:
             should_stop=self.bot.stop_event.is_set,
             skip_take_ids=self.skip_take_ids,
             confirm_owner=self.confirm_owner,
+            group_ids=self.group_ids,
             wait=self.bot.stop_event.wait,
             action_delay=(
                 int(self.settings["action_delay_min_seconds"]),

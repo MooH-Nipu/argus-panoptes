@@ -18,7 +18,25 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt ruff pip-audit bandit
-      - run: python -m unittest discover -v
+      - name: Run unit tests offline
+        run: |
+          python - <<'PY'
+          import socket
+          import unittest
+          from unittest.mock import patch
+
+          blocked = AssertionError("Unit tests must use mocked network connections")
+          with (
+              patch.object(socket.socket, "connect", side_effect=blocked) as connect,
+              patch.object(socket.socket, "connect_ex", side_effect=blocked) as connect_ex,
+          ):
+              suite = unittest.defaultTestLoader.discover(".")
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              connect.assert_not_called()
+              connect_ex.assert_not_called()
+
+          raise SystemExit(not result.wasSuccessful())
+          PY
       - run: ruff check . --select F,E9,BLE,RUF100
       - run: bandit -q *.py
       - run: python -m compileall -q .

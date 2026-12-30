@@ -7,6 +7,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
+
 import app
 import config_store as cfg
 from alarm_cycle import AlarmCycle, _limit_candidates
@@ -168,6 +170,78 @@ class CycleCleanupTests(unittest.TestCase):
             self.run_cycle()
         self.verify_fp.assert_not_called()
         self.suppress.assert_not_called()
+
+
+class AlarmRequestRoutingTests(unittest.TestCase):
+    def test_cycle_routes_mutations_by_group_and_fetches_on_list_page(self):
+        core = app.core
+        origin = "https://upstream.test"
+        bot = app.BotState()
+        bot.base_url = f"{origin}/x-alarm"
+        bot.username = "analyst"
+        alarm = {"_id": "alarm-1", "group_id": "group/1", "alarm_name": "Test alarm"}
+        settings = {
+            **cfg.DEFAULT_SETTINGS,
+            "dry_run": False,
+            "action_delay_min_seconds": 0,
+            "action_delay_max_seconds": 0,
+        }
+        whitelist = [{"alarm_name_equals": "Test alarm", "reason": "Benign"}]
+        calls = []
+        taken = False
+        closed = False
+
+        def handler(request):
+            nonlocal taken, closed
+            action = request.headers["next-action"]
+            payload = json.loads(request.content)
+            calls.append((action, str(request.url)))
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(request.headers["origin"], origin)
+            self.assertEqual(request.headers["referer"], str(request.url))
+            self.assertEqual(request.headers["cookie"], "session=fixture")
+            if action == core.ACTION_FETCH:
+                rows = []
+                if payload[0]["status"] == core.STATUS_UNDEFINED:
+                    rows = [{**alarm, "email": "analyst" if taken else ""}]
+                elif closed:
+                    rows = [alarm]
+                return httpx.Response(200, text="1:" + json.dumps({"data": rows}))
+            if request.url.raw_path != b"/x-alarm/group%2F1":
+                return httpx.Response(409, text="Server Action unavailable.")
+            if action == core.ACTION_TAKE[0]:
+                self.assertEqual(payload, ["alarm-1"])
+                taken = True
+            else:
+                self.assertEqual(action, core.ACTION_CLOSE)
+                self.assertEqual(payload, [["alarm-1"], core.STATUS_FALSE_POSITIVE, "Benign"])
+                closed = True
+            return httpx.Response(200, text="1:null")
+
+        with (
+            patch.object(
+                core,
+                "_new_client",
+                side_effect=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+            ),
+            patch.object(cfg, "load_whitelist", return_value=whitelist),
+            patch.object(cfg, "load_protect", return_value=[]),
+            patch.object(cfg, "append_audit") as audit,
+        ):
+            app._run_one_cycle(bot, "session=fixture", "shift", settings)
+
+        self.assertEqual(
+            calls,
+            [
+                (core.ACTION_FETCH, f"{origin}/x-alarm"),
+                (core.ACTION_TAKE[0], f"{origin}/x-alarm/group%2F1"),
+                (core.ACTION_FETCH, f"{origin}/x-alarm"),
+                (core.ACTION_CLOSE, f"{origin}/x-alarm/group%2F1"),
+                (core.ACTION_FETCH, f"{origin}/x-alarm"),
+            ],
+        )
+        self.assertEqual(bot.stats["closed"], 1)
+        self.assertTrue(audit.call_args.args[0][0]["verified"])
 
 
 class AuditCountCleanupTests(unittest.TestCase):
