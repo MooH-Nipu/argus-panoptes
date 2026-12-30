@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import secrets
 import time
+from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -140,13 +141,13 @@ def fetch_all_open_alarms(
     return alarms
 
 
-def _take_alarm(client, base_url, cookie, aid) -> None:
+def _take_alarm(client, base_url, cookie, aid, referer_path=ALARM_PATH) -> None:
     for action in ACTION_TAKE:
         _call_server_action(
             client,
             base_url,
             cookie,
-            ActionRequest(action, [aid], retry_transient=False),
+            ActionRequest(action, [aid], referer_path=referer_path, retry_transient=False),
         )
 
 
@@ -197,6 +198,7 @@ class MutationBatch:
     action_delay: tuple[int, int] = (0, 0)
     delay_before_first: bool = False
     suppress: bool = False
+    group_ids: Mapping[str, str | int | None] | None = None
     submitted: set[str] = field(default_factory=set, init=False)
     total: int = field(default=0, init=False)
 
@@ -244,12 +246,12 @@ class MutationBatch:
                 label = "suppress " if self.suppress else ""
                 self._log(f"  FAILED {label}[{aid}]: {exc}")
 
-    def _claim(self, client, aid):
+    def _claim(self, client, aid, referer_path):
         if self.skip_take_ids and aid in self.skip_take_ids:
             if not self.suppress:
                 self._log(f"  [{aid}] already taken by you, skipping take.")
             return True
-        _take_alarm(client, self.base_url, self.cookie, aid)
+        _take_alarm(client, self.base_url, self.cookie, aid, referer_path)
         if self.skip_take_ids is not None:
             self.skip_take_ids.add(aid)
         if _wait_random_delay(
@@ -259,7 +261,9 @@ class MutationBatch:
         return not self._stopped()
 
     def _send_one(self, client, aid):
-        if not self._claim(client, aid):
+        group_id = self.group_ids.get(str(aid)) if self.group_ids else None
+        referer_path = platform_http.alarm_detail_path(group_id) or ALARM_PATH
+        if not self._claim(client, aid, referer_path):
             return False
         if not self.confirm_owner(aid):
             label = "suppress " if self.suppress else ""
@@ -281,7 +285,9 @@ class MutationBatch:
             client,
             self.base_url,
             self.cookie,
-            ActionRequest(ACTION_CLOSE, payload, retry_transient=False),
+            ActionRequest(
+                ACTION_CLOSE, payload, referer_path=referer_path, retry_transient=False
+            ),
         )
         self.submitted.add(aid)
         label = "suppress" if self.suppress else f"take+{self.disposition}"
@@ -302,6 +308,8 @@ def close_alarms(
     wait=None,
     action_delay=(0, 0),
     delay_before_first=False,
+    *,
+    group_ids=None,
 ):
     return MutationBatch(
         base_url,
@@ -315,6 +323,7 @@ def close_alarms(
         wait,
         action_delay,
         delay_before_first,
+        group_ids=group_ids,
     ).run(ids)
 
 
@@ -330,6 +339,8 @@ def suppress_alarms(
     wait=None,
     action_delay=(0, 0),
     delay_before_first=False,
+    *,
+    group_ids=None,
 ):
     return MutationBatch(
         base_url,
@@ -343,6 +354,7 @@ def suppress_alarms(
         action_delay=action_delay,
         delay_before_first=delay_before_first,
         suppress=True,
+        group_ids=group_ids,
     ).run(ids)
 
 

@@ -334,7 +334,7 @@ class FastPollTests(unittest.TestCase):
         calls = []
         self.stack.enter_context(patch.object(app.action_hash, "refresh"))
         self.stack.enter_context(
-            patch.object(app.core, "fetch_all_open_alarms", return_value=[])
+            patch.object(app.core, "fetch_alarms_page", return_value={})
         )
         self.stack.enter_context(
             patch.object(
@@ -370,7 +370,7 @@ class FastPollTests(unittest.TestCase):
         self.bot.running = True
         self.stack.enter_context(patch.object(app.action_hash, "refresh"))
         self.stack.enter_context(
-            patch.object(app.core, "fetch_all_open_alarms", return_value=[])
+            patch.object(app.core, "fetch_alarms_page", return_value={})
         )
         self.stack.enter_context(
             patch.object(

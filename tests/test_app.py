@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -46,7 +47,7 @@ from contextlib import contextmanager
 def _no_network():
     """Hash discovery di awal _bot_loop menembak platform sungguhan; test harus offline."""
     with patch.object(app.action_hash, "refresh", return_value=[]), patch.object(
-        app.core, "fetch_all_open_alarms", return_value=[]
+        app.core, "fetch_alarms_page", return_value={}
     ):
         yield
 
@@ -235,6 +236,85 @@ class StartSettingsValidationTests(unittest.TestCase):
             app._bot_loop(bot, "cookie", settings)
 
         self.assertEqual(calls, [s1, s2, s3])
+
+    def test_startup_refresh_uses_active_shift_to_find_detail_actions(self) -> None:
+        from datetime import datetime
+
+        bot = app.BotState()
+        bot.base_url = "https://upstream.test"
+        core = app.core
+        current_time = datetime(2026, 12, 30, 16, 53, 51)
+        active = app.cfg.current_shift(current_time)
+        fetch, take, close = "a" * 40, "b" * 40, "c" * 40
+        calls = []
+        pages = {
+            "/x-alarm": '<script src="/_next/static/chunks/list.js"></script>',
+            "/x-alarm/group-1": '<script src="/_next/static/chunks/detail.js"></script>',
+            "/_next/static/chunks/list.js": (
+                f'createServerReference("{fetch}", call, "fetchAlarms")'
+            ),
+            "/_next/static/chunks/detail.js": (
+                f'createServerReference("{take}", call, "takeAlarm");'
+                f'createServerReference("{close}", call, "setStatusAndMessageNew")'
+            ),
+        }
+
+        def handler(request):
+            path = request.url.path
+            calls.append((request.method, path))
+            if request.method == "GET":
+                return httpx.Response(200, text=pages[path])
+            self.assertEqual(path, "/x-alarm")
+            self.assertEqual(request.headers["next-action"], fetch)
+            query = json.loads(request.content)[0]
+            if query["shift_time"] != active:
+                return httpx.Response(200, text='1:{"data":[]}')
+            self.assertEqual(query["date_from"], "2026-12-30")
+            self.assertEqual(query["date_to"], "2026-12-30")
+            self.assertEqual(query["page"], "1")
+            page = {
+                "data": [{"_id": "legacy"}, {"_id": "alarm-1", "group_id": "group-1"}],
+                "totalPages": 99,
+            }
+            return httpx.Response(200, text="1:" + json.dumps(page))
+
+        def stop_before_mutations(*args, **kwargs):
+            bot.stop_event.set()
+            return 0
+
+        with (
+            patch.object(app.cfg, "_upstream_now", return_value=current_time),
+            patch.object(app, "_run_one_cycle", side_effect=stop_before_mutations),
+            patch.multiple(
+                core,
+                ACTION_FETCH="old-fetch",
+                ACTION_TAKE=["old-take"],
+                ACTION_CLOSE="old-close",
+            ),
+            patch.object(
+                core,
+                "_new_client",
+                side_effect=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+            ),
+        ):
+            app._bot_loop(bot, "session=fixture", app.cfg.DEFAULT_SETTINGS)
+            self.assertEqual(
+                (core.ACTION_FETCH, core.ACTION_TAKE, core.ACTION_CLOSE),
+                (fetch, [take], close),
+            )
+
+        self.assertEqual(
+            calls,
+            [
+                ("GET", "/x-alarm"),
+                ("GET", "/_next/static/chunks/list.js"),
+                ("POST", "/x-alarm"),
+                ("GET", "/x-alarm"),
+                ("GET", "/_next/static/chunks/list.js"),
+                ("GET", "/x-alarm/group-1"),
+                ("GET", "/_next/static/chunks/detail.js"),
+            ],
+        )
 
     def test_bot_loop_survives_platform_busy_cycle(self) -> None:
         """409 dari platform cuma melewati satu siklus, bot tetap jalan."""

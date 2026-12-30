@@ -17,6 +17,7 @@ from typing import Callable, Optional
 import httpx
 
 import argus_core as core
+from platform_http import alarm_detail_path
 
 # nama action di platform -> konstanta di argus_core
 FETCH_ACTION = "fetchAlarms"
@@ -71,7 +72,7 @@ def _crawl(
 def discover(
     base_url: str,
     cookie: str,
-    group_id: Optional[str] = None,
+    group_id: str | int | None = None,
     log: Optional[Callable[[str], None]] = None,
 ) -> dict[str, str]:
     """Balikin {namaAction: hash}. `group_id` diperlukan buat take/close —
@@ -80,10 +81,8 @@ def discover(
     names: dict[str, str] = {}
     with core._new_client() as client:
         names.update(_crawl(client, origin, cookie, core.ALARM_PATH))
-        if group_id:
-            names.update(
-                _crawl(client, origin, cookie, f"{core.ALARM_PATH}/{group_id}")
-            )
+        if detail_path := alarm_detail_path(group_id):
+            names.update(_crawl(client, origin, cookie, detail_path))
     if log:
         log(
             f"Hash discovery: {len(names)} action found "
@@ -118,7 +117,7 @@ def apply(
 def refresh(
     base_url: str,
     cookie: str,
-    group_id: Optional[str] = None,
+    group_id: str | int | None = None,
     log: Optional[Callable[[str], None]] = None,
 ) -> list[str]:
     """Discover + apply. Nggak pernah raise: gagal ambil hash = pakai yang lama."""

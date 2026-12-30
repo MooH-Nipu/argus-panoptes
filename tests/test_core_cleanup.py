@@ -88,42 +88,86 @@ class CoreCleanupTests(unittest.TestCase):
             [request.action for request in calls], ["new-take", "new-close"]
         )
         self.assertTrue(all(not request.retry_transient for request in calls))
+        self.assertTrue(all(request.referer_path == core.ALARM_PATH for request in calls))
         self.assertEqual(
             [request.payload for request in calls],
             [["A"], [["A"], "False Positive", "reason"]],
         )
 
-    def test_suppress_payload_clips_reason_and_preserves_config_order(self):
-        calls = []
-        with (
-            patch.object(core, "_take_alarm"),
-            patch.object(
-                core,
-                "_call_server_action",
-                side_effect=lambda *args: calls.append(args[3]),
-            ),
-        ):
+    def test_suppress_uses_detail_route_and_preserves_config_order(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, text="1:null")
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        with patch.object(core, "_new_client", return_value=client):
             sent = core.suppress_alarms(
                 "https://upstream.test",
                 "offline",
                 ["A"],
                 "x" * 260,
                 confirm_owner=lambda _: True,
+                group_ids={"A": 1234},
             )
         self.assertEqual(sent, {"A"})
-        request = calls[0]
-        self.assertFalse(request.retry_transient)
-        self.assertEqual(request.payload[:3], [["A"], "Whitelist", "x" * 250])
-        self.assertEqual(request.payload[3], core._build_suppress_config(["A"]))
+        take, suppress = requests
+        for request in requests:
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(str(request.url), "https://upstream.test/x-alarm/1234")
+            self.assertEqual(request.headers["referer"], str(request.url))
+        self.assertEqual(take.headers["next-action"], core.ACTION_TAKE[0])
+        self.assertEqual(json.loads(take.content), ["A"])
+        self.assertEqual(suppress.headers["next-action"], core.ACTION_CLOSE)
+        payload = json.loads(suppress.content)
+        self.assertEqual(payload[:3], [["A"], "Whitelist", "x" * 250])
+        self.assertEqual(payload[3], core._build_suppress_config(["A"]))
         self.assertEqual(
-            [row["track_by"] for row in request.payload[3]], ["src_ip", "dest_ip"]
+            [row["track_by"] for row in payload[3]], ["src_ip", "dest_ip"]
         )
         self.assertTrue(
             all(
                 row["isSelected"] is False and row["is_subnet"] is False
-                for row in request.payload[3]
+                for row in payload[3]
             )
         )
+
+    def test_unavailable_mutation_is_sent_once(self):
+        take = core.ACTION_TAKE[0]
+        verdict = core.ACTION_CLOSE
+        for rejected, expected in ((take, [take]), (verdict, [take, verdict])):
+            actions = []
+            logs = []
+
+            def handler(request):
+                action = request.headers["next-action"]
+                actions.append(action)
+                if action == rejected:
+                    return httpx.Response(409, text="Server Action unavailable.")
+                return httpx.Response(200, text="1:null")
+
+            client = httpx.Client(transport=httpx.MockTransport(handler))
+            with (
+                self.subTest(rejected=rejected),
+                patch.object(core, "_new_client", return_value=client),
+            ):
+                self.assertEqual(
+                    core.close_alarms(
+                        "https://upstream.test",
+                        "offline",
+                        ["A"],
+                        "reason",
+                        log=logs.append,
+                        confirm_owner=lambda _: True,
+                        group_ids={"A": "group-1"},
+                    ),
+                    set(),
+                )
+                self.assertEqual(actions, expected)
+                self.assertIn(
+                    "HTTP 409 from https://upstream.test/x-alarm/group-1", logs[-1]
+                )
 
     def test_suppress_stop_after_take_blocks_verdict(self):
         stopped = False

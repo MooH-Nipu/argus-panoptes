@@ -39,6 +39,7 @@ from panel_state import RUNNING_BOTS as RUNNING_BOTS
 from panel_state import SESSION_IDLE_TTL as SESSION_IDLE_TTL
 from panel_state import BotState as BotState
 from panel_state import achievement_progress as achievement_progress
+from platform_http import alarm_detail_path
 from rule_routes import register_rules
 
 app = Flask(__name__)
@@ -228,6 +229,35 @@ def _wait_next_cycle(bot, cycle_start, interval, *, cookie=None, settings=None):
             bot.next_cycle_at = 0.0
 
 
+def _refresh_action_hashes(bot: BotState, cookie: str) -> tuple[list[str], bool]:
+    changed = action_hash.refresh(bot.base_url, cookie, log=bot.log)
+    group_id = None
+    try:
+        with core._new_client() as client:
+            # Probe the active shift first and read at most one page per window.
+            for shift, date_from, date_to in reversed(cfg.shift_windows()):
+                query = core.AlarmQuery(shift, date_from=date_from, date_to=date_to)
+                result = core.fetch_alarms_page(client, bot.base_url, cookie, query)
+                group_id = next(
+                    (
+                        alarm["group_id"]
+                        for alarm in result.get("data") or []
+                        if alarm_detail_path(alarm.get("group_id"))
+                    ),
+                    None,
+                )
+                if group_id is not None:
+                    break
+    except (core.ArgusError, httpx.HTTPError) as exc:
+        bot.log(f"Hash discovery: detail page skipped ({exc}).")
+    if group_id is None:
+        return changed, False
+    detail_changed = action_hash.refresh(
+        bot.base_url, cookie, group_id=group_id, log=bot.log
+    )
+    return list(dict.fromkeys(changed + detail_changed)), True
+
+
 def _bot_loop(bot: BotState, cookie: str, settings: dict[str, Any]) -> None:
     """Loop utama: sapu tiap interval sampai stop_event di-set (§8).
     Window shift dihitung dari jam platform tiap awal siklus (cfg.shift_windows)."""
@@ -254,23 +284,8 @@ def _bot_loop(bot: BotState, cookie: str, settings: dict[str, Any]) -> None:
             f"{cfg.FAST_POLL_INTERVAL}s between idle checks; in-flight actions can delay checks."
         )
 
-    # Ambil hash server action yang berlaku sekarang, biar redeploy nggak bikin bot
-    # berhenti dengan 400. Dua tahap: fetch dulu (ada di /x-alarm), lalu detail
-    # (take/close cuma di /x-alarm/<group_id>, dan butuh hash fetch yang baru).
-    action_hash.refresh(bot.base_url, cookie, log=bot.log)
     try:
-        first = core.fetch_all_open_alarms(
-            bot.base_url,
-            cookie,
-            cfg.shift_windows()[0][0],
-            page_size=1,
-        )
-        if first and (gid := first[0].get("group_id")):
-            action_hash.refresh(bot.base_url, cookie, group_id=gid, log=bot.log)
-    except core.ArgusError as exc:
-        bot.log(f"Hash discovery: detail page skipped ({exc}).")
-
-    try:
+        _refresh_action_hashes(bot, cookie)
         while not bot.stop_event.is_set():
             cycle_start = time.time()
             _sweep_windows(bot, cookie, settings)
@@ -375,32 +390,8 @@ def hash_refresh():
     bot = _get_bot()
     if not bot or not bot.upstream_cookie:
         return jsonify({"ok": False, "error": "Not logged in to platform."}), 400
-    # Dua tahap: hash take/close cuma ada di halaman detail, dan buat buka detail
-    # butuh hash fetch yang berlaku. Kalau fetch sedang basi, refresh ini yang
-    # bikin dia pulih — jadi urutannya wajib fetch dulu, detail belakangan.
-    action_hash.refresh(bot.base_url, bot.upstream_cookie, log=bot.log)
-
-    group_id = None
-    try:
-        # Pakai shift AKTIF, bukan SHIFT_OPTIONS[0]: shift 1 di jam 17:00 balik kosong,
-        # jadi halaman detail nggak pernah ketemu dan hash take/close nggak ke-refresh.
-        shift = cfg.shift_windows()[0][0]
-        alarms = core.fetch_all_open_alarms(
-            bot.base_url,
-            bot.upstream_cookie,
-            shift,
-            page_size=1,
-        )
-        group_id = alarms[0].get("group_id") if alarms else None
-    except core.ArgusError as exc:
-        bot.log(f"Hash refresh: could not read an alarm for the detail page ({exc}).")
-
-    changed = []
-    if group_id:
-        changed = action_hash.refresh(
-            bot.base_url, bot.upstream_cookie, group_id=group_id, log=bot.log
-        )
-    return jsonify({"ok": True, "changed": changed, "detail_page": bool(group_id)})
+    changed, detail_page = _refresh_action_hashes(bot, bot.upstream_cookie)
+    return jsonify({"ok": True, "changed": changed, "detail_page": detail_page})
 
 
 @app.route("/status")

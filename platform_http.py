@@ -7,7 +7,7 @@ import logging
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -62,6 +62,16 @@ def _origin(base_url: str) -> str:
     if parsed.scheme and parsed.netloc:
         return f"{parsed.scheme}://{parsed.netloc}"
     return base_url.rstrip("/")
+
+
+def alarm_detail_path(group_id: str | int | None) -> str | None:
+    """Encode an upstream group ID as a single detail-route segment."""
+    if not isinstance(group_id, (str, int)) or isinstance(group_id, bool):
+        return None
+    segment = str(group_id)
+    if not segment.strip() or segment in (".", ".."):
+        return None
+    return f"{ALARM_PATH}/{quote(segment, safe='')}"
 
 
 @dataclass(frozen=True)
